@@ -1,0 +1,91 @@
+# Builds Pitchform installers on GitHub's servers.
+#  - Every push: download them from Actions -> latest run -> Artifacts
+#  - Pushes to main also publish them on the Releases page
+#    (a public download page you can send to anyone)
+name: Build Pitchform
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build plugin
+        run: |
+          cmake -B build -A x64
+          cmake --build build --config Release --target Pitchform_VST3 --parallel
+
+      - name: Build installer
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc installer\Pitchform.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pitchform-Windows-Setup
+          path: build/installer/*.exe
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build plugin
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          cmake --build build --config Release --parallel
+
+      - name: Build installer
+        run: |
+          A=build/Pitchform_artefacts/Release
+          S=build/stage/Library/Audio/Plug-Ins
+          mkdir -p "$S/VST3" "$S/Components" build/installer
+          cp -R "$A/VST3/Pitchform.vst3" "$S/VST3/"
+          cp -R "$A/AU/Pitchform.component" "$S/Components/"
+          codesign --force --deep -s - "$S/VST3/Pitchform.vst3" "$S/Components/Pitchform.component"
+          pkgbuild --root build/stage --identifier com.pitchpan.pitchform --version 1.0.0 \
+                   --install-location / build/installer/Pitchform-1.0.0-Mac.pkg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pitchform-Mac-Installer
+          path: build/installer/*.pkg
+
+  release:
+    needs: [windows, mac]
+    if: always() && needs.windows.result == 'success' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: Pitchform 1.0.0
+          target_commitish: ${{ github.sha }}
+          files: dist/*
+          body: |
+            **Windows:** download `Pitchform-1.0.0-Windows-Setup.exe` and double-click it.
+            If Windows shows "Windows protected your PC", click **More info** -> **Run anyway**.
+
+            **Mac:** download `Pitchform-1.0.0-Mac.pkg` and double-click it.
+            If macOS says it can't be opened (unidentified developer / can't check for malicious software):
+            click **Done**, open **System Settings -> Privacy & Security**, scroll down and click **Open Anyway** next to Pitchform, then follow the installer.
+            Installs both AU and VST3.
+
+            Then open Ableton Live. If Pitchform isn't listed under Plug-Ins:
+            Options > Preferences > Plug-Ins -> turn on "Use VST3 Plug-In System Folders" -> Rescan.
